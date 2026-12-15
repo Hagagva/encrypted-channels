@@ -13,7 +13,7 @@ npm run dev
 
 ## بناء تطبيق Android
 
-يتطلب بناء APK محليًا تثبيت Java 21 وAndroid SDK.
+يتطلب بناء APK محليًا تثبيت Node.js 24 وJava 21 وAndroid SDK.
 
 ```sh
 npm ci
