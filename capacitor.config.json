@@ -1,0 +1,10 @@
+{
+  "appId": "com.hagagva.encryptedchannels",
+  "appName": "قنواتي",
+  "webDir": "dist",
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

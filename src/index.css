@@ -1,7 +1,7 @@
 :root {
   font-family: Inter, 'Segoe UI', Tahoma, Arial, sans-serif;
-  color: #1d2a26;
-  background: #edf2f0;
+  color: #eaf0ee;
+  background: #101714;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -17,10 +17,8 @@ body {
   direction: rtl;
 }
 
-button, input {
+button, input, select {
   font: inherit;
 }
 
-button {
-  cursor: pointer;
-}
+button { cursor: pointer; }

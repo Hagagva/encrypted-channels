@@ -1,179 +1,482 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Capacitor, CapacitorHttp } from '@capacitor/core'
 import {
-  Check, CheckCheck, Menu,
-  Mic, MoreVertical, Phone, Plus, Search, Send, Settings, Smile,
-  Video
+  AlertCircle, Check, ChevronDown, Film, ListVideo, LoaderCircle,
+  MonitorPlay, Plus, Radio, Search, ShieldCheck, Trash2, Tv, Upload, X
 } from 'lucide-react'
+import { parseM3U } from './m3u.js'
 import './App.css'
 
-const channels = [
-  { id: 1, name: 'بوابة التقنية', handle: '@tech_gate', initials: 'بت', color: '#6b7cff', unread: 3, time: '09:42', online: true, description: 'أحدث أخبار التقنية والذكاء الاصطناعي' },
-  { id: 2, name: 'سفراء المعرفة', handle: '@knowledge', initials: 'مع', color: '#c59657', unread: 0, time: '09:18', online: false, description: 'نقاشات معرفية ومختارات يومية' },
-  { id: 3, name: 'رواد الأعمال', handle: '@founders', initials: 'رو', color: '#dc8a67', unread: 8, time: 'أمس', online: true, description: 'مجتمع رواد الأعمال والمشاريع' },
-  { id: 4, name: 'تصميم رقمي', handle: '@digital_design', initials: 'تص', color: '#8f72b3', unread: 0, time: 'أمس', online: false, description: 'ملهمات وموارد التصميم' },
-  { id: 5, name: 'تطوير الويب', handle: '@webdev', initials: 'و', color: '#4e9d93', unread: 0, time: 'الأحد', online: false, description: 'تطوير واجهات وتجارب الويب' },
-]
+const STORAGE_KEY = 'qannati.playlists.v1'
 
-const initialMessages = [
-  { id: 1, type: 'incoming', text: 'مرحبًا بكم في بوابة التقنية! 🚀', time: '09:31', reactions: '٢' },
-  { id: 2, type: 'incoming', text: 'اليوم نتحدث عن مستقبل الذكاء الاصطناعي وكيف ستتغير طريقة عملنا في السنوات القادمة.', time: '09:32' },
-  { id: 3, type: 'incoming', text: 'إليك ملخص لأهم التطورات:\n• نماذج تعمل على أجهزتك\n• أدوات برمجة أكثر ذكاءً\n• خصوصية محسّنة للمستخدم', time: '09:33', reactions: '١٢' },
-  { id: 4, type: 'outgoing', text: 'محتوى ممتاز، هل ستنشرون تحليلًا تفصيليًا؟', time: '09:40', read: true },
-  { id: 5, type: 'incoming', text: 'نعم، سننشر التحليل التفصيلي غدًا بإذن الله.', time: '09:42' },
-]
+function readSavedSources() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]')
+    return Array.isArray(saved)
+      ? saved.filter((source) => source && typeof source.id === 'string' && typeof source.url === 'string')
+      : []
+  } catch {
+    return []
+  }
+}
 
-function Avatar({ channel, size = 'md' }) {
-  return (
-    <div className={`avatar avatar-${size}`} style={{ '--avatar': channel.color }}>
-      {channel.initials}
-      {channel.online && <span className="online-dot" />}
-    </div>
-  )
+function validateUrl(value) {
+  let url
+  try {
+    url = new URL(value.trim())
+  } catch {
+    throw new Error('أدخل رابطًا صحيحًا يبدأ بـ https://.')
+  }
+  if (url.protocol !== 'https:') {
+    throw new Error('لأمان الاتصال، يقبل التطبيق روابط HTTPS فقط.')
+  }
+  return url.href
+}
+
+function sourceTitle(url) {
+  try {
+    const parsed = new URL(url)
+    const lastSegment = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).at(-1) || '')
+    return lastSegment.replace(/\.(m3u8?|txt)$/i, '') || parsed.hostname
+  } catch {
+    return 'قائمة قنوات'
+  }
+}
+
+async function fetchPlaylistText(url) {
+  if (Capacitor.isNativePlatform()) {
+    const response = await CapacitorHttp.get({
+      url,
+      responseType: 'text',
+      headers: { Accept: 'application/x-mpegURL, audio/x-mpegurl, text/plain, */*' },
+    })
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`تعذر تحميل القائمة (HTTP ${response.status}).`)
+    }
+    if (typeof response.data !== 'string') {
+      throw new Error('استجابة القائمة ليست نص M3U صالحًا.')
+    }
+    return response.data
+  }
+
+  let response
+  try {
+    response = await fetch(url)
+  } catch {
+    throw new Error('تعذر جلب القائمة. قد يمنع الخادم الطلبات من المتصفح (CORS). جرّب التطبيق على Android أو استورد ملف M3U.')
+  }
+  if (!response.ok) throw new Error(`تعذر تحميل القائمة (HTTP ${response.status}).`)
+  return response.text()
 }
 
 function App() {
-  const [selectedId, setSelectedId] = useState(1)
-  const [messages, setMessages] = useState(initialMessages)
-  const [draft, setDraft] = useState('')
-  const [query, setQuery] = useState('')
-  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [sources, setSources] = useState(readSavedSources)
+  const [channels, setChannels] = useState([])
+  const [selectedId, setSelectedId] = useState('')
+  const [activeSourceId, setActiveSourceId] = useState('')
+  const [sourceUrl, setSourceUrl] = useState('')
+  const [sourceType, setSourceType] = useState('playlist')
+  const [search, setSearch] = useState('')
+  const [category, setCategory] = useState('الكل')
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [playerError, setPlayerError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [showSources, setShowSources] = useState(false)
+  const videoRef = useRef(null)
+  const fileInputRef = useRef(null)
 
-  const selected = channels.find((channel) => channel.id === selectedId)
-  const filteredChannels = useMemo(
-    () => channels.filter((channel) =>
-      `${channel.name} ${channel.handle}`.toLowerCase().includes(query.toLowerCase())
-    ),
-    [query]
+  const selectedChannel = channels.find((channel) => channel.id === selectedId) || null
+  const categories = useMemo(
+    () => ['الكل', ...new Set(channels.map((channel) => channel.category).filter(Boolean))],
+    [channels]
   )
+  const filteredChannels = useMemo(() => {
+    const term = search.trim().toLocaleLowerCase()
+    return channels.filter((channel) => {
+      const matchesCategory = category === 'الكل' || channel.category === category
+      const matchesSearch = !term || `${channel.name} ${channel.category}`.toLocaleLowerCase().includes(term)
+      return matchesCategory && matchesSearch
+    })
+  }, [channels, category, search])
 
-  const sendMessage = () => {
-    const text = draft.trim()
-    if (!text) return
-    setMessages((current) => [
-      ...current,
-      { id: Date.now(), type: 'outgoing', text, time: 'الآن', read: false },
-    ])
-    setDraft('')
+  function updateSources(nextSources) {
+    setSources(nextSources)
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(nextSources))
+    } catch {
+      setNotice('تعذر حفظ القوائم على هذا الجهاز. يمكنك استيرادها مجددًا عند فتح التطبيق.')
+    }
+  }
+
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video) return undefined
+
+    if (!selectedChannel) {
+      video.pause()
+      video.removeAttribute('src')
+      video.load()
+      return undefined
+    }
+
+    const streamUrl = selectedChannel.url
+    if (/\.m3u8?(?:$|[?#])/i.test(streamUrl)) {
+      if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.src = streamUrl
+        return () => {
+          video.pause()
+          video.removeAttribute('src')
+          video.load()
+        }
+      }
+
+      let hls
+      let cancelled = false
+      import('hls.js').then(({ default: HlsPlayer }) => {
+        if (cancelled) return
+        if (!HlsPlayer.isSupported()) {
+          setPlayerError('هذا الجهاز لا يدعم صيغة البث المطلوبة.')
+          return
+        }
+        hls = new HlsPlayer({ enableWorker: true })
+        hls.loadSource(streamUrl)
+        hls.attachMedia(video)
+        hls.on(HlsPlayer.Events.ERROR, (_event, data) => {
+          if (data.fatal) {
+            setPlayerError('تعذر تشغيل البث. تحقق من الرابط والصلاحية، أو من دعم الخادم للبث عبر المتصفح.')
+          }
+        })
+      }).catch(() => {
+        if (!cancelled) setPlayerError('تعذر تحميل مشغّل HLS على هذا الجهاز.')
+      })
+      return () => {
+        cancelled = true
+        hls?.destroy()
+        video.pause()
+        video.removeAttribute('src')
+        video.load()
+      }
+    }
+
+    video.src = streamUrl
+    return () => {
+      video.pause()
+      video.removeAttribute('src')
+      video.load()
+    }
+  }, [selectedChannel])
+
+  async function activateSource(source) {
+    setLoading(true)
+    setError('')
+    setNotice('')
+    setPlayerError('')
+    try {
+      if (source.type === 'direct') {
+        const channel = {
+          id: `${source.id}-channel`,
+          name: source.name,
+          category: 'بث مباشر',
+          url: source.url,
+          logo: '',
+        }
+        setChannels([channel])
+        setSelectedId(channel.id)
+      } else {
+        const text = await fetchPlaylistText(source.url)
+        const loadedChannels = parseM3U(text, source.url)
+        if (!loadedChannels.length) throw new Error('لم أجد قنوات في القائمة. تأكد أن الرابط يشير إلى قائمة M3U صالحة.')
+        setChannels(loadedChannels)
+        setSelectedId(loadedChannels[0].id)
+      }
+      setActiveSourceId(source.id)
+      setCategory('الكل')
+      setSearch('')
+      setShowSources(false)
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : 'تعذر تحميل القائمة.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function addSource(event) {
+    event.preventDefault()
+    setLoading(true)
+    setError('')
+    setNotice('')
+    setPlayerError('')
+    try {
+      const url = validateUrl(sourceUrl)
+      const name = sourceTitle(url)
+      const source = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        name,
+        url,
+        type: sourceType,
+      }
+
+      if (source.type === 'direct') {
+        const channel = { id: `${source.id}-channel`, name, category: 'بث مباشر', url, logo: '' }
+        setChannels([channel])
+        setSelectedId(channel.id)
+      } else {
+        const text = await fetchPlaylistText(url)
+        const loadedChannels = parseM3U(text, url)
+        if (!loadedChannels.length) throw new Error('لم أجد قنوات في القائمة. تأكد أن الرابط يشير إلى قائمة M3U صالحة.')
+        setChannels(loadedChannels)
+        setSelectedId(loadedChannels[0].id)
+      }
+
+      updateSources([source, ...sources.filter((item) => item.url !== url)])
+      setActiveSourceId(source.id)
+      setSourceUrl('')
+      setCategory('الكل')
+      setSearch('')
+      setShowSources(false)
+    } catch (addError) {
+      setError(addError instanceof Error ? addError.message : 'تعذرت إضافة الرابط.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function importFile(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+
+    setLoading(true)
+    setError('')
+    setNotice('')
+    setPlayerError('')
+    try {
+      const text = await file.text()
+      const loadedChannels = parseM3U(text)
+      if (!loadedChannels.length) throw new Error('الملف لا يحتوي على قنوات M3U صالحة.')
+      setChannels(loadedChannels)
+      setSelectedId(loadedChannels[0].id)
+      setActiveSourceId('')
+      setCategory('الكل')
+      setSearch('')
+      setShowSources(false)
+      setNotice(`تم استيراد ${loadedChannels.length} قناة من ${file.name}.`)
+    } catch (importError) {
+      setError(importError instanceof Error ? importError.message : 'تعذر استيراد الملف.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  function removeSource(sourceId) {
+    updateSources(sources.filter((source) => source.id !== sourceId))
+    if (activeSourceId === sourceId) {
+      setActiveSourceId('')
+      setChannels([])
+      setSelectedId('')
+      setPlayerError('')
+    }
   }
 
   return (
     <main className="app-shell">
-      <aside className={`sidebar ${sidebarOpen ? 'sidebar-open' : ''}`}>
-        <header className="sidebar-header">
-          <button className="icon-button" onClick={() => setSidebarOpen(false)} aria-label="إغلاق القائمة">
-            <Menu size={22} />
-          </button>
-          <h1>قنواتي</h1>
-          <button className="icon-button" aria-label="الإعدادات">
-            <Settings size={21} />
-          </button>
-        </header>
-
-        <div className="search-box">
-          <Search size={18} />
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="بحث في القنوات"
-            aria-label="بحث في القنوات"
-          />
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-mark"><Tv size={21} /></div>
+          <div>
+            <strong>قنواتي</strong>
+            <span>مشغّل القنوات</span>
+          </div>
         </div>
-
-        <div className="channel-list">
-          {filteredChannels.map((channel) => (
-            <button
-              key={channel.id}
-              className={`channel-row ${selectedId === channel.id ? 'active' : ''}`}
-              onClick={() => {
-                setSelectedId(channel.id)
-                setSidebarOpen(false)
-              }}
-            >
-              <Avatar channel={channel} />
-              <div className="channel-copy">
-                <div className="channel-title">
-                  <strong>{channel.name}</strong>
-                  <span>{channel.time}</span>
-                </div>
-                <div className="channel-preview">
-                  <span>{channel.description}</span>
-                  {channel.unread > 0 && <b>{channel.unread}</b>}
-                </div>
-              </div>
-            </button>
-          ))}
-        </div>
-
-        <button className="new-channel">
-          <Plus size={20} />
-          <span>إنشاء قناة جديدة</span>
+        <button className="saved-toggle" onClick={() => setShowSources((value) => !value)}>
+          <ListVideo size={18} />
+          <span>قوائمي</span>
+          <b>{sources.length}</b>
+          {showSources ? <X size={16} /> : <ChevronDown size={16} />}
         </button>
-      </aside>
+      </header>
 
-      {sidebarOpen && <button className="backdrop" onClick={() => setSidebarOpen(false)} aria-label="إغلاق" />}
-
-      <section className="conversation">
-        <header className="conversation-header">
-          <button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="فتح القنوات">
-            <Menu size={22} />
-          </button>
-          <Avatar channel={selected} size="sm" />
-          <div className="conversation-title">
-            <strong>{selected.name}</strong>
-            <span>{selected.handle} · نشط الآن</span>
+      {showSources && (
+        <section className="saved-panel" aria-label="القوائم المحفوظة">
+          <div className="saved-panel-heading">
+            <div>
+              <strong>قوائمك المحفوظة</strong>
+              <span>تُحفظ على هذا الجهاز فقط</span>
+            </div>
+            <button className="icon-button" onClick={() => setShowSources(false)} aria-label="إغلاق القوائم"><X size={18} /></button>
           </div>
-          <div className="header-actions">
-            <button className="icon-button" aria-label="مكالمات"><Phone size={20} /></button>
-            <button className="icon-button desktop-action" aria-label="مكالمات فيديو"><Video size={20} /></button>
-            <button className="icon-button" aria-label="المزيد"><MoreVertical size={20} /></button>
-          </div>
-        </header>
-
-        <div className="messages">
-          <div className="date-divider"><span>اليوم</span></div>
-          {messages.map((message) => (
-            <div key={message.id} className={`message-wrap ${message.type}`}>
-              {message.type === 'incoming' && <Avatar channel={selected} size="xs" />}
-              <div className="bubble">
-                {message.text.split('\n').map((line, index) => (
-                  <span key={index}>{line}{index < message.text.split('\n').length - 1 && <br />}</span>
-                ))}
-                {message.reactions && (
-                  <button className="reaction" aria-label="تفاعلات الرسالة">
-                    <span>👏</span> {message.reactions}
+          {sources.length === 0 ? (
+            <p className="empty-sources">لم تضف أي قائمة بعد.</p>
+          ) : (
+            <div className="saved-list">
+              {sources.map((source) => (
+                <div className={`saved-row ${activeSourceId === source.id ? 'selected' : ''}`} key={source.id}>
+                  <button className="saved-main" onClick={() => activateSource(source)}>
+                    <span className="saved-icon">{source.type === 'direct' ? <Radio size={18} /> : <ListVideo size={18} />}</span>
+                    <span className="saved-info">
+                      <strong>{source.name}</strong>
+                      <small>{source.type === 'direct' ? 'رابط بث مباشر' : 'قائمة M3U'}</small>
+                    </span>
                   </button>
-                )}
-                <div className="meta">
-                  <span>{message.time}</span>
-                  {message.type === 'outgoing' && (
-                    message.read ? <CheckCheck size={15} /> : <Check size={15} />
-                  )}
+                  <button className="remove-button" onClick={() => removeSource(source.id)} aria-label={`حذف ${source.name}`}><Trash2 size={16} /></button>
                 </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      <section className="content">
+        <div className="welcome">
+          <span className="eyebrow"><ShieldCheck size={15} /> تشغيل آمن على جهازك</span>
+          <h1>شاهد قنواتك المفضلة</h1>
+          <p>أضف رابط قائمة M3U أو رابط بث مباشر تملك صلاحية مشاهدته.</p>
+        </div>
+
+        <form className="add-form" onSubmit={addSource}>
+          <label className="source-type">
+            <span>نوع الرابط</span>
+            <select value={sourceType} onChange={(event) => setSourceType(event.target.value)}>
+              <option value="playlist">قائمة قنوات M3U</option>
+              <option value="direct">بث مباشر M3U8 أو MP4</option>
+            </select>
+          </label>
+          <label className="url-field">
+            <span>رابط القائمة أو البث</span>
+            <input
+              type="url"
+              dir="ltr"
+              value={sourceUrl}
+              onChange={(event) => setSourceUrl(event.target.value)}
+              placeholder="https://example.com/playlist.m3u"
+              required
+            />
+          </label>
+          <button className="add-button" type="submit" disabled={loading}>
+            {loading ? <LoaderCircle className="spin" size={19} /> : <Plus size={19} />}
+            <span>{loading ? 'جارٍ التحميل' : 'إضافة'}</span>
+          </button>
+          <button className="import-button" type="button" onClick={() => fileInputRef.current?.click()} disabled={loading}>
+            <Upload size={18} />
+            <span>استيراد ملف</span>
+          </button>
+          <input
+            ref={fileInputRef}
+            className="visually-hidden"
+            type="file"
+            accept=".m3u,.m3u8,.txt,audio/x-mpegurl,application/vnd.apple.mpegurl"
+            onChange={importFile}
+          />
+        </form>
+
+        <div className="legal-note">
+          <ShieldCheck size={17} />
+          <span>استخدم قوائم وروابط مرخّصة لك فقط. لا يفك التطبيق تشفير DRM أو يتجاوز حماية الاشتراكات.</span>
+        </div>
+
+        {(error || notice) && (
+          <div className={`feedback ${error ? 'feedback-error' : 'feedback-notice'}`} role={error ? 'alert' : 'status'}>
+            {error ? <AlertCircle size={18} /> : <Check size={18} />}
+            <span>{error || notice}</span>
+            {error && <button className="icon-button" onClick={() => setError('')} aria-label="إغلاق التنبيه"><X size={17} /></button>}
+          </div>
+        )}
+
+        <section className="watch-layout">
+          <div className="watch-main">
+            <div className="player-card">
+              <div className="player-screen">
+                {selectedChannel ? (
+                  <>
+                    <video ref={videoRef} controls playsInline preload="none" aria-label={`مشغل ${selectedChannel.name}`} />
+                    {playerError && <div className="player-message"><AlertCircle size={20} />{playerError}</div>}
+                    {!playerError && (
+                      <div className="playing-label">
+                        <span className="live-dot" /> بث مباشر
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="player-empty">
+                    <div className="empty-icon"><MonitorPlay size={34} /></div>
+                    <strong>اختر قناة لبدء المشاهدة</strong>
+                    <span>أضف قائمة M3U أو استورد ملفًا للبدء</span>
+                  </div>
+                )}
+              </div>
+              <div className="now-playing">
+                <div className="channel-logo">
+                  {selectedChannel?.logo
+                    ? <img src={selectedChannel.logo} alt="" onError={(event) => { event.currentTarget.style.display = 'none' }} />
+                    : <Film size={21} />}
+                </div>
+                <div className="now-playing-copy">
+                  <strong>{selectedChannel?.name || 'لا توجد قناة محددة'}</strong>
+                  <span>{selectedChannel?.category || 'ستظهر القناة هنا عند اختيارها'}</span>
+                </div>
+                {selectedChannel && <span className="watching"><Radio size={15} /> مباشر</span>}
               </div>
             </div>
-          ))}
-        </div>
-
-        <div className="composer">
-          <button className="icon-button" aria-label="المرفقات"><Plus size={22} /></button>
-          <div className="input-wrap">
-            <input
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') sendMessage()
-              }}
-              placeholder="اكتب رسالة..."
-              aria-label="اكتب رسالة"
-            />
-            <button className="emoji-button" aria-label="الرموز التعبيرية"><Smile size={21} /></button>
           </div>
-          {draft.trim() ? (
-            <button className="send-button" onClick={sendMessage} aria-label="إرسال"><Send size={20} /></button>
-          ) : (
-            <button className="icon-button" aria-label="تسجيل صوتي"><Mic size={21} /></button>
-          )}
-        </div>
+
+          <aside className="channel-panel">
+            <div className="panel-title">
+              <div>
+                <h2>القنوات</h2>
+                <span>{channels.length ? `${channels.length} قناة` : 'قائمة المشاهدة'}</span>
+              </div>
+              <button className="icon-button" onClick={() => fileInputRef.current?.click()} aria-label="استيراد قائمة"><Upload size={18} /></button>
+            </div>
+            {channels.length > 0 ? (
+              <>
+                <div className="channel-search">
+                  <Search size={16} />
+                  <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="ابحث عن قناة" aria-label="ابحث عن قناة" />
+                </div>
+                {categories.length > 2 && (
+                  <div className="categories">
+                    {categories.map((item) => (
+                      <button key={item} className={category === item ? 'category active' : 'category'} onClick={() => setCategory(item)}>{item}</button>
+                    ))}
+                  </div>
+                )}
+                <div className="channel-items">
+                  {filteredChannels.map((channel, index) => (
+                    <button
+                      key={channel.id}
+                      className={`channel-item ${channel.id === selectedId ? 'active' : ''}`}
+                      onClick={() => {
+                        setSelectedId(channel.id)
+                        setPlayerError('')
+                      }}
+                    >
+                      <span className="channel-number">{String(index + 1).padStart(2, '0')}</span>
+                      <span className="channel-item-logo">{channel.logo ? <img src={channel.logo} alt="" /> : <Tv size={18} />}</span>
+                      <span className="channel-item-copy">
+                        <strong>{channel.name}</strong>
+                        <small>{channel.category || 'قناة'}</small>
+                      </span>
+                      <span className="play-indicator"><Radio size={16} /></span>
+                    </button>
+                  ))}
+                  {filteredChannels.length === 0 && <p className="empty-sources">لا توجد قنوات تطابق البحث.</p>}
+                </div>
+              </>
+            ) : (
+              <div className="channel-empty">
+                <ListVideo size={26} />
+                <strong>قائمتك فارغة</strong>
+                <span>أدخل رابط M3U أو اختر ملفًا من جهازك.</span>
+              </div>
+            )}
+          </aside>
+        </section>
+
+        <footer className="privacy-footer">
+          <ShieldCheck size={15} />
+          <span>روابط القوائم المحفوظة تبقى محليًا على جهازك ولا تُرسل إلى خادم التطبيق.</span>
+        </footer>
       </section>
     </main>
   )
